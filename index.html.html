@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>365個の星を10個ずつ数えるアプリ（修正版）</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: #eef7ff;
+      font-family: Arial, "Hiragino Sans", "Yu Gothic", sans-serif;
+    }
+    .wrap { width: 1024px; max-width: 100vw; }
+    canvas {
+      display: block;
+      width: 1024px;
+      height: 768px;
+      max-width: 100vw;
+      border: 2px solid #8ac7f0;
+      border-radius: 10px;
+      background: linear-gradient(#8fd8ff 0%, #dff6ff 74%, #8bd36d 100%);
+      box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+      cursor: pointer;
+    }
+    .controls {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-top: 10px;
+      font-size: 16px;
+    }
+    button {
+      border: 2px solid #e60000;
+      background: white;
+      color: #e60000;
+      font-weight: 700;
+      border-radius: 999px;
+      padding: 8px 18px;
+      cursor: pointer;
+    }
+    .note { color: #333; line-height: 1.5; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <canvas id="sky" width="1024" height="768"></canvas>
+  <div class="controls">
+    <div class="note">星をクリックすると、近くの10個がまとまります。最終形：100 + 100 + 100 + 60 + 5</div>
+    <button id="resetBtn">リセット</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('sky');
+  const ctx = canvas.getContext('2d');
+  const resetBtn = document.getElementById('resetBtn');
+
+  const W = 1024;
+  const H = 768;
+  const STAR_COUNT = 365;
+  const RED = '#e60000';
+  const STAR_URL = 'https://www2s.biglobe.ne.jp/~k-tani/images/Clip.png';
+
+  const starImg = new Image();
+  starImg.crossOrigin = 'anonymous';
+  starImg.src = STAR_URL;
+
+  let stars = [];
+  let tenGroups = [];
+  let hundredGroups = [];
+  let countFinished = false;
+  let animating = false;
+  let animationStart = 0;
+  let animationDuration = 520;
+  let movingStars = [];
+
+  function rand(min, max) { return min + Math.random() * (max - min); }
+  function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+  function distance(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+
+  function createStars() {
+    stars = [];
+    for (let i = 0; i < STAR_COUNT; i++) {
+      stars.push({
+        id: i,
+        x: rand(32, W - 32),
+        y: rand(45, H - 95),
+        startX: 0, startY: 0, targetX: 0, targetY: 0,
+        grouped: false, tenGroupId: null,
+        size: rand(12, 18), angle: rand(-0.25, 0.25), alpha: rand(0.82, 1)
+      });
+    }
+  }
+
+  function finalTenGroupCenters() {
+    const centers = [];
+    const groupX = 92;
+    const groupW = 620;
+    const groupH = 144;
+    const startsY = [22, 200, 378];
+    const cols = 5;
+    const rows = 2;
+    const cellW = groupW / cols;
+    const cellH = groupH / rows;
+
+    for (let h = 0; h < 3; h++) {
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          centers.push({
+            x: groupX + cellW * c + cellW / 2,
+            y: startsY[h] + cellH * r + cellH / 2,
+            hundredIndex: h
+          });
+        }
+      }
+    }
+
+    const sixY = 620;
+    const sixStartX = 92;
+    const sixGap = 105;
+    for (let i = 0; i < 6; i++) {
+      centers.push({ x: sixStartX + i * sixGap, y: sixY, hundredIndex: null });
+    }
+    return centers;
+  }
+
+  const TEN_CENTERS = finalTenGroupCenters();
+
+  function starPositionsAroundTen(cx, cy) {
+    const positions = [];
+    const r = 34;
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI * 2 / 10;
+      positions.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+    }
+    return positions;
+  }
+
+  function looseFivePositions() {
+    return [
+      { x: 765, y: 620 },
+      { x: 815, y: 620 },
+      { x: 865, y: 620 },
+      { x: 915, y: 620 },
+      { x: 965, y: 620 }
+    ];
+  }
+
+  function getUngroupedStars() { return stars.filter(s => !s.grouped); }
+
+  function makeNextGroup(clickedPoint) {
+    if (animating || countFinished || tenGroups.length >= 36) return;
+    const ungrouped = getUngroupedStars();
+    if (ungrouped.length < 10) return;
+
+    const nearest = [...ungrouped]
+      .sort((a, b) => distance(a, clickedPoint) - distance(b, clickedPoint))
+      .slice(0, 10);
+
+    const center = TEN_CENTERS[tenGroups.length];
+    const tenId = tenGroups.length;
+    const targets = starPositionsAroundTen(center.x, center.y);
+
+    tenGroups.push({ id: tenId, x: center.x, y: center.y, hundredIndex: center.hundredIndex });
+
+    movingStars = nearest.map((s, i) => {
+      s.grouped = true;
+      s.tenGroupId = tenId;
+      s.startX = s.x;
+      s.startY = s.y;
+      s.targetX = targets[i].x;
+      s.targetY = targets[i].y;
+      s.size = 14;
+      s.alpha = 1;
+      return s;
+    });
+
+    if (tenGroups.length % 10 === 0 && tenGroups.length <= 30) {
+      const h = Math.floor(tenGroups.length / 10) - 1;
+      if (!hundredGroups.some(g => g.index === h)) hundredGroups.push({ index: h });
+    }
+
+    animationStart = performance.now();
+    animating = true;
+    requestAnimationFrame(animate);
+  }
+
+  function animate(now) {
+    const t = Math.min(1, (now - animationStart) / animationDuration);
+    const e = easeOutCubic(t);
+
+    for (const s of movingStars) {
+      s.x = s.startX + (s.targetX - s.startX) * e;
+      s.y = s.startY + (s.targetY - s.startY) * e;
+    }
+
+    draw();
+
+    if (t < 1) {
+      requestAnimationFrame(animate);
+    } else {
+      animating = false;
+      movingStars = [];
+      if (tenGroups.length === 36) {
+        placeFinalFive();
+        countFinished = true;
+      }
+      draw();
+    }
+  }
+
+  function placeFinalFive() {
+    const remaining = getUngroupedStars();
+    const positions = looseFivePositions();
+    remaining.forEach((s, i) => {
+      s.x = positions[i].x;
+      s.y = positions[i].y;
+      s.size = 22;
+      s.alpha = 1;
+    });
+  }
+
+  function drawSky() {
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#72cdf6');
+    grad.addColorStop(0.7, '#dff6ff');
+    grad.addColorStop(1, '#91d66b');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    drawCloud(72, 80, 0.65);
+    drawCloud(905, 82, 0.8);
+    drawCloud(88, 312, 0.55);
+    drawCloud(910, 345, 0.68);
+    drawCloud(875, 570, 0.42);
+
+    ctx.fillStyle = 'rgba(73, 172, 55, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    for (let x = 0; x <= W; x += 40) {
+      const y = 710 + Math.sin(x * 0.026) * 18;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function drawCloud(x, y, scale) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = 'rgba(255,255,255,0.86)';
+    ctx.beginPath();
+    ctx.arc(-45, 15, 28, 0, Math.PI * 2);
+    ctx.arc(-15, 0, 36, 0, Math.PI * 2);
+    ctx.arc(25, 8, 30, 0, Math.PI * 2);
+    ctx.arc(55, 20, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawFallbackStar(x, y, size, alpha = 1) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#ffd400';
+    ctx.strokeStyle = '#e3b600';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    const outer = size;
+    const inner = size * 0.43;
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? outer : inner;
+      const a = -Math.PI / 2 + i * Math.PI / 5;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawStar(s) {
+    ctx.save();
+    ctx.globalAlpha = s.alpha;
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.angle);
+    if (starImg.complete && starImg.naturalWidth > 0) {
+      const size = s.size * 2;
+      ctx.drawImage(starImg, -size / 2, -size / 2, size, size);
+    } else {
+      drawFallbackStar(0, 0, s.size, 1);
+    }
+    ctx.restore();
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+  }
+
+  function drawTenCircle(g) {
+    ctx.save();
+    ctx.strokeStyle = RED;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(g.x, g.y, 45, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = RED;
+    ctx.font = '700 29px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('10', g.x, g.y + 2);
+    ctx.restore();
+  }
+
+  function drawHundredBox(index) {
+    const startsY = [22, 200, 378];
+    const x = 64;
+    const y = startsY[index] - 10;
+    const w = 685;
+    const h = 164;
+
+    ctx.save();
+    ctx.strokeStyle = RED;
+    ctx.lineWidth = 3;
+    roundRect(ctx, x, y, w, h, 8);
+    ctx.stroke();
+
+    // 100はここで1回だけ描画する
+    ctx.fillStyle = RED;
+    ctx.font = '700 50px Arial, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('100', x + w + 22, y + h / 2);
+    ctx.restore();
+  }
+
+  function drawFinishBanner() {
+    if (!countFinished) return;
+    ctx.save();
+    ctx.strokeStyle = RED;
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.lineWidth = 3;
+    roundRect(ctx, 125, 714, 774, 44, 18);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = RED;
+    ctx.font = "700 28px 'Yu Gothic', Arial, sans-serif";
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('365個を数え終わりました！', 170, 737);
+    ctx.font = '700 27px Arial, sans-serif';
+    ctx.fillText('100 + 100 + 100 + 60 + 5', 520, 737);
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    drawSky();
+
+    for (const g of hundredGroups) drawHundredBox(g.index);
+    for (const g of tenGroups) drawTenCircle(g);
+    for (const s of stars) drawStar(s);
+
+    // 10だけ再描画して見やすくする（100は再描画しない）
+    for (const g of tenGroups) {
+      ctx.save();
+      ctx.fillStyle = RED;
+      ctx.font = '700 29px Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('10', g.x, g.y + 2);
+      ctx.restore();
+    }
+
+    drawFinishBanner();
+  }
+
+  function reset() {
+    tenGroups = [];
+    hundredGroups = [];
+    countFinished = false;
+    animating = false;
+    movingStars = [];
+    createStars();
+    draw();
+  }
+
+  canvas.addEventListener('click', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const point = {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY
+    };
+    makeNextGroup(point);
+  });
+
+  resetBtn.addEventListener('click', reset);
+  starImg.onload = draw;
+  starImg.onerror = draw;
+  reset();
+})();
+</script>
+</body>
+</html>
